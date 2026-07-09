@@ -93,6 +93,10 @@ type Conn struct {
 	creds   []authCreds
 	credsMu sync.Mutex // protects server
 
+	saslConfig    *SASLConfig
+	saslConfigErr error
+	saslState     int32
+
 	sendChan     chan *request
 	requests     map[int32]*request // Xid -> pending request
 	requestsLock sync.Mutex
@@ -108,6 +112,7 @@ type Conn struct {
 	// Debug (for recurring re-auth hang)
 	debugCloseRecvLoop bool
 	resendZkAuthFn     func(context.Context, *Conn) error
+	authenticateSASLFn func(context.Context, *Conn) error
 
 	logger  Logger
 	logInfo bool // true if information messages are logged; false if only errors are logged
@@ -190,26 +195,31 @@ func Connect(servers []string, sessionTimeout time.Duration, options ...connOpti
 
 	ec := make(chan Event, eventChanSize)
 	conn := &Conn{
-		dialer:         net.DialTimeout,
-		hostProvider:   NewDNSHostProvider(),
-		conn:           nil,
-		state:          StateDisconnected,
-		eventChan:      ec,
-		shouldQuit:     make(chan struct{}),
-		connectTimeout: 1 * time.Second,
-		sendChan:       make(chan *request, sendChanSize),
-		requests:       make(map[int32]*request),
-		watchers:       make(map[watchPathType][]chan Event),
-		passwd:         emptyPassword,
-		logger:         DefaultLogger,
-		logInfo:        true, // default is true for backwards compatability
-		buf:            make([]byte, bufferSize),
-		resendZkAuthFn: resendZkAuth,
+		dialer:             net.DialTimeout,
+		hostProvider:       NewDNSHostProvider(),
+		conn:               nil,
+		state:              StateDisconnected,
+		eventChan:          ec,
+		shouldQuit:         make(chan struct{}),
+		connectTimeout:     1 * time.Second,
+		sendChan:           make(chan *request, sendChanSize),
+		requests:           make(map[int32]*request),
+		watchers:           make(map[watchPathType][]chan Event),
+		passwd:             emptyPassword,
+		saslState:          int32(SASLStateDisabled),
+		logger:             DefaultLogger,
+		logInfo:            true, // default is true for backwards compatability
+		buf:                make([]byte, bufferSize),
+		resendZkAuthFn:     resendZkAuth,
+		authenticateSASLFn: authenticateSASL,
 	}
 
 	// Set provided options.
 	for _, option := range options {
 		option(conn)
+	}
+	if conn.saslConfigErr != nil {
+		return nil, nil, conn.saslConfigErr
 	}
 
 	if err := conn.hostProvider.Init(srvs); err != nil {
@@ -423,6 +433,160 @@ func (c *Conn) sendRequest(
 	return rq.recvChan, nil
 }
 
+func (c *Conn) runPreSendAuth(ctx context.Context) error {
+	if c.saslConfig != nil && c.authenticateSASLFn != nil {
+		if err := c.authenticateSASLFn(ctx, c); err != nil {
+			return err
+		}
+	}
+	if c.resendZkAuthFn != nil {
+		if err := c.resendZkAuthFn(ctx, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func authenticateSASL(ctx context.Context, c *Conn) error {
+	return c.authenticateSASL(ctx)
+}
+
+func (c *Conn) authenticateSASL(ctx context.Context) error {
+	cfg := c.saslConfig
+	if cfg == nil {
+		c.setSASLState(SASLStateDisabled)
+		return nil
+	}
+
+	client := newDigestMD5Client(*cfg)
+	c.setSASLState(SASLStateInitial)
+
+	token := []byte{}
+	if client.HasInitialResponse() {
+		var err error
+		token, err = client.InitialResponse()
+		if err != nil {
+			c.setSASLState(SASLStateFailed)
+			return err
+		}
+	}
+
+	for {
+		serverToken, err := c.saslRoundTrip(ctx, token, cfg.Timeout)
+		if err != nil {
+			c.setSASLState(SASLStateFailed)
+			return err
+		}
+
+		nextToken, complete, err := client.EvaluateChallenge(serverToken)
+		if err != nil {
+			c.setSASLState(SASLStateFailed)
+			return err
+		}
+		if complete {
+			if nextToken != nil {
+				if err := c.sendSASLToken(ctx, nextToken, cfg.Timeout); err != nil {
+					c.setSASLState(SASLStateFailed)
+					return err
+				}
+			}
+			c.setSASLState(SASLStateComplete)
+			c.setState(StateSaslAuthenticated)
+			return nil
+		}
+		if nextToken == nil {
+			c.setSASLState(SASLStateFailed)
+			return ErrInvalidSASLToken
+		}
+
+		c.setSASLState(SASLStateIntermediate)
+		token = nextToken
+	}
+}
+
+func (c *Conn) sendSASLToken(ctx context.Context, token []byte, timeout time.Duration) error {
+	select {
+	case <-c.closeChan:
+		return ErrConnectionClosed
+	case <-c.shouldQuit:
+		return ErrClosing
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+
+	buf := make([]byte, bufferSize)
+	header := &requestHeader{Xid: c.nextXid(), Opcode: opSasl}
+	n, err := encodePacket(buf[4:], header)
+	if err != nil {
+		return err
+	}
+	n2, err := encodePacket(buf[4+n:], &getSaslRequest{Token: token})
+	if err != nil {
+		return err
+	}
+	n += n2
+	binary.BigEndian.PutUint32(buf[:4], uint32(n))
+
+	if timeout <= 0 {
+		timeout = c.recvTimeout
+	}
+	c.conn.SetWriteDeadline(time.Now().Add(timeout))
+	_, err = c.conn.Write(buf[:n+4])
+	c.conn.SetWriteDeadline(time.Time{})
+	if err != nil {
+		c.conn.Close()
+		return err
+	}
+	return nil
+}
+
+func (c *Conn) saslRoundTrip(ctx context.Context, token []byte, timeout time.Duration) ([]byte, error) {
+	res := &setSaslResponse{}
+	resChan, err := c.sendRequest(opSasl, &getSaslRequest{Token: token}, res, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case r := <-resChan:
+		if r.err != nil {
+			return nil, r.err
+		}
+		return res.Token, nil
+	case <-timer.C:
+		c.conn.Close()
+		return nil, ErrSASLTimeout
+	case <-c.closeChan:
+		return nil, ErrConnectionClosed
+	case <-c.shouldQuit:
+		return nil, ErrClosing
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func isFatalSASLError(err error) bool {
+	switch {
+	case errors.Is(err, ErrAuthFailed),
+		errors.Is(err, ErrSASLAuthFailed),
+		errors.Is(err, ErrSASLTimeout),
+		errors.Is(err, ErrInvalidSASLChallenge),
+		errors.Is(err, ErrInvalidSASLToken),
+		errors.Is(err, ErrInvalidSASLFinalToken),
+		errors.Is(err, ErrUnsupportedSASLQop),
+		errors.Is(err, ErrUnsupportedSASLAlgorithm),
+		errors.Is(err, ErrUnsupportedSASLCharset),
+		errors.Is(err, ErrUnsupportedSASLMechanism):
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *Conn) loop(ctx context.Context) {
 	for {
 		if err := c.connect(); err != nil {
@@ -442,25 +606,9 @@ func (c *Conn) loop(ctx context.Context) {
 			if c.logInfo {
 				c.logger.Printf("authenticated: id=%d, timeout=%d", c.SessionID(), c.sessionTimeoutMs)
 			}
-			c.hostProvider.Connected()        // mark success
 			c.closeChan = make(chan struct{}) // channel to tell send loop stop
 
 			var wg sync.WaitGroup
-
-			wg.Add(1)
-			go func() {
-				defer c.conn.Close() // causes recv loop to EOF/exit
-				defer wg.Done()
-
-				if err := c.resendZkAuthFn(ctx, c); err != nil {
-					c.logger.Printf("error in resending auth creds: %v", err)
-					return
-				}
-
-				if err := c.sendLoop(); err != nil || c.logInfo {
-					c.logger.Printf("send loop terminated: %v", err)
-				}
-			}()
 
 			wg.Add(1)
 			go func() {
@@ -481,8 +629,34 @@ func (c *Conn) loop(ctx context.Context) {
 				}
 			}()
 
-			c.sendSetWatches()
-			wg.Wait()
+			err = c.runPreSendAuth(ctx)
+			if err != nil {
+				c.logger.Printf("pre-send authentication failed: %v", err)
+				c.conn.Close()
+				wg.Wait()
+				if isFatalSASLError(err) {
+					c.setSASLState(SASLStateFailed)
+					c.setState(StateAuthFailed)
+					c.flushRequests(err)
+					c.shouldQuitOnce.Do(func() { close(c.shouldQuit) })
+					return
+				}
+			} else {
+				c.hostProvider.Connected() // mark success
+
+				wg.Add(1)
+				go func() {
+					defer c.conn.Close() // causes recv loop to EOF/exit
+					defer wg.Done()
+
+					if err := c.sendLoop(); err != nil || c.logInfo {
+						c.logger.Printf("send loop terminated: %v", err)
+					}
+				}()
+
+				c.sendSetWatches()
+				wg.Wait()
+			}
 		}
 
 		c.setState(StateDisconnected)
