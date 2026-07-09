@@ -484,12 +484,6 @@ func (c *Conn) authenticateSASL(ctx context.Context) error {
 			return err
 		}
 		if complete {
-			if nextToken != nil {
-				if err := c.sendSASLToken(ctx, nextToken, cfg.Timeout); err != nil {
-					c.setSASLState(SASLStateFailed)
-					return err
-				}
-			}
 			c.setSASLState(SASLStateComplete)
 			c.setState(StateSaslAuthenticated)
 			return nil
@@ -502,43 +496,6 @@ func (c *Conn) authenticateSASL(ctx context.Context) error {
 		c.setSASLState(SASLStateIntermediate)
 		token = nextToken
 	}
-}
-
-func (c *Conn) sendSASLToken(ctx context.Context, token []byte, timeout time.Duration) error {
-	select {
-	case <-c.closeChan:
-		return ErrConnectionClosed
-	case <-c.shouldQuit:
-		return ErrClosing
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-	}
-
-	buf := make([]byte, bufferSize)
-	header := &requestHeader{Xid: c.nextXid(), Opcode: opSasl}
-	n, err := encodePacket(buf[4:], header)
-	if err != nil {
-		return err
-	}
-	n2, err := encodePacket(buf[4+n:], &getSaslRequest{Token: token})
-	if err != nil {
-		return err
-	}
-	n += n2
-	binary.BigEndian.PutUint32(buf[:4], uint32(n))
-
-	if timeout <= 0 {
-		timeout = c.recvTimeout
-	}
-	c.conn.SetWriteDeadline(time.Now().Add(timeout))
-	_, err = c.conn.Write(buf[:n+4])
-	c.conn.SetWriteDeadline(time.Time{})
-	if err != nil {
-		c.conn.Close()
-		return err
-	}
-	return nil
 }
 
 func (c *Conn) saslRoundTrip(ctx context.Context, token []byte, timeout time.Duration) ([]byte, error) {

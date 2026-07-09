@@ -123,7 +123,7 @@ func TestRunPreSendAuthRunsSASLBeforeDigestAuth(t *testing.T) {
 	}
 }
 
-func TestAuthenticateSASLCompletesAfterDigestMD5ResponseWithoutFinalPacket(t *testing.T) {
+func TestAuthenticateSASLProcessesDigestMD5FinalPacket(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()
 	defer server.Close()
@@ -161,7 +161,9 @@ func TestAuthenticateSASLCompletesAfterDigestMD5ResponseWithoutFinalPacket(t *te
 		header = readSASLRequestForTest(t, server, nil)
 		if header.Opcode != opSasl {
 			t.Errorf("Opcode = %d, want %d", header.Opcode, opSasl)
+			return
 		}
+		writeSASLResponseForTest(t, server, header.Xid, []byte{})
 	}()
 
 	if err := conn.authenticateSASL(context.Background()); err != nil {

@@ -182,8 +182,8 @@ func TestDigestMD5ResponseRFCVector(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvaluateChallenge returned error: %v", err)
 	}
-	if !complete {
-		t.Fatalf("complete = false, want true after DIGEST-MD5 challenge response")
+	if complete {
+		t.Fatalf("complete = true, want false after DIGEST-MD5 challenge response")
 	}
 	msg := string(response)
 	for _, want := range []string{
@@ -220,8 +220,8 @@ func TestDigestMD5ResponseWithAuthzIDMatchesJDK(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvaluateChallenge returned error: %v", err)
 	}
-	if !complete {
-		t.Fatalf("complete = false, want true")
+	if complete {
+		t.Fatalf("complete = false, want false after challenge response")
 	}
 	msg := string(response)
 	for _, want := range []string{

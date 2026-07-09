@@ -77,7 +77,7 @@ func (c *digestMD5Client) EvaluateChallenge(challenge []byte) ([]byte, bool, err
 			return nil, false, err
 		}
 		c.step++
-		return response, true, nil
+		return response, false, nil
 	}
 
 	if err := c.verifyFinalToken(challenge); err != nil {
