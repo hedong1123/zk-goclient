@@ -1,6 +1,7 @@
 package zk
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 )
@@ -20,5 +21,11 @@ func TestModeString(t *testing.T) {
 
 	if fmt.Sprintf("%v", ModeStandalone) != "standalone" {
 		t.Errorf("standlone value should be 'standalone'")
+	}
+}
+
+func TestErrCodeSessionClosedRequiresSASLAuth(t *testing.T) {
+	if err := errSessionClosedRequiresSASLAuth.toError(); !errors.Is(err, ErrSessionClosedRequiresSASLAuth) {
+		t.Fatalf("error = %v, want %v", err, ErrSessionClosedRequiresSASLAuth)
 	}
 }

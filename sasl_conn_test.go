@@ -3,6 +3,7 @@ package zk
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"reflect"
@@ -96,6 +97,46 @@ func TestSASLRoundTripUsesOpSaslAndByteTokens(t *testing.T) {
 	<-recvDone
 }
 
+func TestSASLRoundTripMapsSessionClosedRequiresSASLAuth(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+
+	conn := &Conn{
+		conn:        client,
+		closeChan:   make(chan struct{}),
+		requests:    make(map[int32]*request),
+		recvTimeout: time.Second,
+		buf:         make([]byte, bufferSize),
+		logger:      DefaultLogger,
+	}
+
+	recvDone := make(chan error, 1)
+	go func() {
+		defer close(conn.closeChan)
+		recvDone <- conn.recvLoop(client)
+	}()
+
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		header := readSASLRequestForTest(t, server, []byte("bad-token"))
+		writeSASLErrorForTest(t, server, header.Xid, errSessionClosedRequiresSASLAuth)
+	}()
+
+	_, err := conn.saslRoundTrip(context.Background(), []byte("bad-token"), time.Second)
+	if !errors.Is(err, ErrSASLAuthFailed) {
+		t.Fatalf("error = %v, want %v", err, ErrSASLAuthFailed)
+	}
+	if got := err.Error(); got != "zk: SASL authentication failed: username or password is incorrect" {
+		t.Fatalf("error string = %q", got)
+	}
+
+	client.Close()
+	<-serverDone
+	<-recvDone
+}
+
 func TestRunPreSendAuthRunsSASLBeforeDigestAuth(t *testing.T) {
 	var calls []string
 	conn := &Conn{
@@ -120,6 +161,19 @@ func TestRunPreSendAuthRunsSASLBeforeDigestAuth(t *testing.T) {
 	}
 	if !reflect.DeepEqual(calls, []string{"sasl", "digest"}) {
 		t.Fatalf("calls = %v, want [sasl digest]", calls)
+	}
+}
+
+func TestSetStateErrIncludesEventError(t *testing.T) {
+	conn := &Conn{eventChan: make(chan Event, 1)}
+	conn.setStateErr(StateAuthFailed, ErrSASLAuthFailed)
+
+	event := <-conn.eventChan
+	if event.State != StateAuthFailed {
+		t.Fatalf("State = %s, want %s", event.State, StateAuthFailed)
+	}
+	if !errors.Is(event.Err, ErrSASLAuthFailed) {
+		t.Fatalf("Err = %v, want %v", event.Err, ErrSASLAuthFailed)
 	}
 }
 
@@ -221,5 +275,19 @@ func writeSASLResponseForTest(t *testing.T, server net.Conn, xid int32, token []
 	binary.BigEndian.PutUint32(response[:4], uint32(n))
 	if _, err := server.Write(response[:4+n]); err != nil {
 		t.Fatalf("write response: %v", err)
+	}
+}
+
+func writeSASLErrorForTest(t *testing.T, server net.Conn, xid int32, code ErrCode) {
+	t.Helper()
+
+	response := make([]byte, 32)
+	n, err := encodePacket(response[4:], &responseHeader{Xid: xid, Err: code})
+	if err != nil {
+		t.Fatalf("encode error response header: %v", err)
+	}
+	binary.BigEndian.PutUint32(response[:4], uint32(n))
+	if _, err := server.Write(response[:4+n]); err != nil {
+		t.Fatalf("write error response: %v", err)
 	}
 }

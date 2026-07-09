@@ -13,6 +13,6 @@ var (
 	ErrUnsupportedSASLQop       = errors.New("zk: unsupported SASL qop")
 	ErrUnsupportedSASLAlgorithm = errors.New("zk: unsupported SASL algorithm")
 	ErrUnsupportedSASLCharset   = errors.New("zk: unsupported SASL charset")
-	ErrSASLAuthFailed           = errors.New("zk: SASL authentication failed")
+	ErrSASLAuthFailed           = errors.New("zk: SASL authentication failed: username or password is incorrect")
 	ErrSASLTimeout              = errors.New("zk: SASL authentication timeout")
 )

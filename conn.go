@@ -361,6 +361,11 @@ func (c *Conn) setState(state State) {
 	c.sendEvent(Event{Type: EventSession, State: state, Server: c.Server()})
 }
 
+func (c *Conn) setStateErr(state State, err error) {
+	atomic.StoreInt32((*int32)(&c.state), int32(state))
+	c.sendEvent(Event{Type: EventSession, State: state, Err: err, Server: c.Server()})
+}
+
 func (c *Conn) sendEvent(evt Event) {
 	if c.eventCallback != nil {
 		c.eventCallback(evt)
@@ -511,7 +516,7 @@ func (c *Conn) saslRoundTrip(ctx context.Context, token []byte, timeout time.Dur
 	select {
 	case r := <-resChan:
 		if r.err != nil {
-			return nil, r.err
+			return nil, normalizeSASLError(r.err)
 		}
 		return res.Token, nil
 	case <-timer.C:
@@ -537,11 +542,19 @@ func isFatalSASLError(err error) bool {
 		errors.Is(err, ErrUnsupportedSASLQop),
 		errors.Is(err, ErrUnsupportedSASLAlgorithm),
 		errors.Is(err, ErrUnsupportedSASLCharset),
-		errors.Is(err, ErrUnsupportedSASLMechanism):
+		errors.Is(err, ErrUnsupportedSASLMechanism),
+		errors.Is(err, ErrSessionClosedRequiresSASLAuth):
 		return true
 	default:
 		return false
 	}
+}
+
+func normalizeSASLError(err error) error {
+	if errors.Is(err, ErrAuthFailed) || errors.Is(err, ErrSessionClosedRequiresSASLAuth) {
+		return ErrSASLAuthFailed
+	}
+	return err
 }
 
 func (c *Conn) loop(ctx context.Context) {
@@ -593,7 +606,7 @@ func (c *Conn) loop(ctx context.Context) {
 				wg.Wait()
 				if isFatalSASLError(err) {
 					c.setSASLState(SASLStateFailed)
-					c.setState(StateAuthFailed)
+					c.setStateErr(StateAuthFailed, err)
 					c.flushRequests(err)
 					c.shouldQuitOnce.Do(func() { close(c.shouldQuit) })
 					return
