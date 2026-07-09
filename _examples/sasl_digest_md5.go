@@ -11,8 +11,10 @@ import (
 
 func main() {
 	addr := getenv("ZK_ADDR", "127.0.0.1:2181")
-	username := os.Getenv("ZK_SASL_USER")
-	password := os.Getenv("ZK_SASL_PASSWORD")
+	//username := os.Getenv("ZK_SASL_USER")
+	//password := os.Getenv("ZK_SASL_PASSWORD")
+	username := "admin"
+	password := "Admin@TongZk123"
 	if username == "" || password == "" {
 		fmt.Fprintln(os.Stderr, "set ZK_SASL_USER and ZK_SASL_PASSWORD")
 		os.Exit(2)
