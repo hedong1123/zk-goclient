@@ -89,6 +89,8 @@ type Conn struct {
 	recvTimeout    time.Duration
 	connectTimeout time.Duration
 	maxBufferSize  int
+	saslConfig     *SASLConfig
+	saslState      SASLState
 
 	creds   []authCreds
 	credsMu sync.Mutex // protects server
@@ -205,11 +207,15 @@ func Connect(servers []string, sessionTimeout time.Duration, options ...connOpti
 		logInfo:        true, // default is true for backwards compatability
 		buf:            make([]byte, bufferSize),
 		resendZkAuthFn: resendZkAuth,
+		saslState:      SASLStateDisabled,
 	}
 
 	// Set provided options.
 	for _, option := range options {
 		option(conn)
+	}
+	if err := validateSASLConfig(conn.saslConfig); err != nil {
+		return nil, nil, err
 	}
 
 	if err := conn.hostProvider.Init(srvs); err != nil {
@@ -431,6 +437,28 @@ func (c *Conn) loop(ctx context.Context) {
 		}
 
 		err := c.authenticate()
+		if err == nil && c.saslEnabled() {
+			if c.logInfo {
+				c.logger.Printf("SASL DIGEST-MD5 authentication started: username=%s, server=%s", c.saslConfig.Username, c.Server())
+			}
+			if saslErr := c.authenticateSASL(); saslErr != nil {
+				authErr := fmt.Errorf("%w: %v", ErrSASLAuthFailed, saslErr)
+				c.setState(StateAuthFailed)
+				c.logger.Printf("SASL DIGEST-MD5 authentication failed: username=%s, server=%s, error=%v", c.saslConfig.Username, c.Server(), saslErr)
+				if c.saslConfig.Required {
+					c.flushUnsentRequests(authErr)
+					err = authErr
+				} else {
+					c.logger.Printf("SASL authentication is optional; continuing without SASL identity")
+					c.setState(StateHasSession)
+				}
+			} else {
+				if c.logInfo {
+					c.logger.Printf("SASL DIGEST-MD5 authentication completed: username=%s, server=%s", c.saslConfig.Username, c.Server())
+				}
+				c.setState(StateHasSession)
+			}
+		}
 		switch {
 		case err == ErrSessionExpired:
 			c.logger.Printf("authentication failed: %s", err)
@@ -713,7 +741,9 @@ func (c *Conn) authenticate() error {
 	atomic.StoreInt64(&c.sessionID, r.SessionID)
 	c.setTimeouts(r.TimeOut)
 	c.passwd = r.Passwd
-	c.setState(StateHasSession)
+	if !c.saslEnabled() {
+		c.setState(StateHasSession)
+	}
 
 	return nil
 }

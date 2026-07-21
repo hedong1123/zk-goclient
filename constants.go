@@ -32,6 +32,7 @@ const (
 	opClose           = -11
 	opSetAuth         = 100
 	opSetWatches      = 101
+	opSASL            = 102
 	opError           = -1
 	// Not in protocol, used internally
 	opWatcherEvent = -2
@@ -106,24 +107,25 @@ type ErrCode int32
 
 var (
 	// ErrConnectionClosed means the connection has been closed.
-	ErrConnectionClosed        = errors.New("zk: connection closed")
-	ErrUnknown                 = errors.New("zk: unknown error")
-	ErrAPIError                = errors.New("zk: api error")
-	ErrNoNode                  = errors.New("zk: node does not exist")
-	ErrNoAuth                  = errors.New("zk: not authenticated")
-	ErrBadVersion              = errors.New("zk: version conflict")
-	ErrNoChildrenForEphemerals = errors.New("zk: ephemeral nodes may not have children")
-	ErrNodeExists              = errors.New("zk: node already exists")
-	ErrNotEmpty                = errors.New("zk: node has children")
-	ErrSessionExpired          = errors.New("zk: session has been expired by the server")
-	ErrInvalidACL              = errors.New("zk: invalid ACL specified")
-	ErrInvalidFlags            = errors.New("zk: invalid flags specified")
-	ErrAuthFailed              = errors.New("zk: client authentication failed")
-	ErrClosing                 = errors.New("zk: zookeeper is closing")
-	ErrNothing                 = errors.New("zk: no server responses to process")
-	ErrSessionMoved            = errors.New("zk: session moved to another server, so operation is ignored")
-	ErrReconfigDisabled        = errors.New("attempts to perform a reconfiguration operation when reconfiguration feature is disabled")
-	ErrBadArguments            = errors.New("invalid arguments")
+	ErrConnectionClosed             = errors.New("zk: connection closed")
+	ErrUnknown                      = errors.New("zk: unknown error")
+	ErrAPIError                     = errors.New("zk: api error")
+	ErrNoNode                       = errors.New("zk: node does not exist")
+	ErrNoAuth                       = errors.New("zk: not authenticated")
+	ErrBadVersion                   = errors.New("zk: version conflict")
+	ErrNoChildrenForEphemerals      = errors.New("zk: ephemeral nodes may not have children")
+	ErrNodeExists                   = errors.New("zk: node already exists")
+	ErrNotEmpty                     = errors.New("zk: node has children")
+	ErrSessionExpired               = errors.New("zk: session has been expired by the server")
+	ErrInvalidACL                   = errors.New("zk: invalid ACL specified")
+	ErrInvalidFlags                 = errors.New("zk: invalid flags specified")
+	ErrAuthFailed                   = errors.New("zk: client authentication failed")
+	ErrClosing                      = errors.New("zk: zookeeper is closing")
+	ErrNothing                      = errors.New("zk: no server responses to process")
+	ErrSessionMoved                 = errors.New("zk: session moved to another server, so operation is ignored")
+	ErrReconfigDisabled             = errors.New("attempts to perform a reconfiguration operation when reconfiguration feature is disabled")
+	ErrSessionClosedRequireSASLAuth = errors.New("zk: session closed because client failed to authenticate with SASL")
+	ErrBadArguments                 = errors.New("invalid arguments")
 	// ErrInvalidCallback         = errors.New("zk: invalid callback specified")
 
 	errCodeToError = map[ErrCode]error{
@@ -137,13 +139,14 @@ var (
 		errNotEmpty:                ErrNotEmpty,
 		errSessionExpired:          ErrSessionExpired,
 		// errInvalidCallback:         ErrInvalidCallback,
-		errInvalidAcl:        ErrInvalidACL,
-		errAuthFailed:        ErrAuthFailed,
-		errClosing:           ErrClosing,
-		errNothing:           ErrNothing,
-		errSessionMoved:      ErrSessionMoved,
-		errZReconfigDisabled: ErrReconfigDisabled,
-		errBadArguments:      ErrBadArguments,
+		errInvalidAcl:                   ErrInvalidACL,
+		errAuthFailed:                   ErrAuthFailed,
+		errClosing:                      ErrClosing,
+		errNothing:                      ErrNothing,
+		errSessionMoved:                 ErrSessionMoved,
+		errZReconfigDisabled:            ErrReconfigDisabled,
+		errSessionClosedRequireSASLAuth: ErrSessionClosedRequireSASLAuth,
+		errBadArguments:                 ErrBadArguments,
 	}
 )
 
@@ -182,7 +185,8 @@ const (
 	errNothing                 ErrCode = -117
 	errSessionMoved            ErrCode = -118
 	// Attempts to perform a reconfiguration operation when reconfiguration feature is disabled
-	errZReconfigDisabled ErrCode = -123
+	errZReconfigDisabled            ErrCode = -123
+	errSessionClosedRequireSASLAuth ErrCode = -124
 )
 
 // Constants for ACL permissions
@@ -219,6 +223,7 @@ var (
 		opClose:           "close",
 		opSetAuth:         "setAuth",
 		opSetWatches:      "setWatches",
+		opSASL:            "sasl",
 
 		opWatcherEvent: "watcherEvent",
 	}

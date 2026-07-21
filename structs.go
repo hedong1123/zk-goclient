@@ -245,12 +245,12 @@ type setMaxChildren struct {
 	Max  int32
 }
 
-type setSaslRequest struct {
-	Token string
+type getSASLRequest struct {
+	Token []byte
 }
 
-type setSaslResponse struct {
-	Token string
+type setSASLResponse struct {
+	Token []byte
 }
 
 type setWatchesRequest struct {
@@ -624,6 +624,8 @@ func requestStructForOp(op int32) interface{} {
 		return &syncRequest{}
 	case opSetAuth:
 		return &setAuthRequest{}
+	case opSASL:
+		return &getSASLRequest{}
 	case opCheck:
 		return &CheckVersionRequest{}
 	case opMulti:
